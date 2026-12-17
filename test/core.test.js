@@ -245,3 +245,61 @@ test("export lists every issue with readable names", async () => {
   const [row] = await c.exportRows(db, await c.one(db, "SELECT * FROM projects WHERE id = 1"));
   assert.deepEqual([row.title, row.priority, row.reporter], ["=cmd()", "High", "ana"]);
 });
+
+test("expenses split to the cent, repeat every month and settle up", async () => {
+  const f = await import("../lib/finance.js");
+  const { db, user } = await fresh();
+  const bo = await c.register(db, { username: "bo", password: "password1" }, {});
+  const cy = await c.register(db, { username: "cy", password: "password1" }, {});
+  const now = Date.parse("2026-03-31T12:00:00Z");
+  const base = { title: "Vercel", amount: "6", cycle: "monthly", date: "2026-01-31", category: "Hosting", paid_by: String(user), who: [String(user), String(bo), String(cy)] };
+
+  assert.deepEqual(f.splitEvenly(1000, 3), [334, 333, 333]);
+  assert.deepEqual(f.charges({ cycle: "monthly", started: "2026-01-31" }, now), ["2026-01-31", "2026-02-28", "2026-03-31"]);
+  assert.deepEqual(f.charges({ cycle: "monthly", started: "2026-01-31", ended: "2026-02-28" }, now).length, 2);
+  await assert.rejects(f.addExpense(db, user, { ...base, amount: "-4" }), /amount/);
+  await assert.rejects(f.addExpense(db, user, { ...base, who: [] }), /at least one/);
+  await assert.rejects(f.addExpense(db, user, { ...base, shares: { [user]: "1", [bo]: "1", [cy]: "1" } }), /add up to 3.00/);
+  await assert.rejects(f.addExpense(db, user, base, { name: "x.exe", data: Buffer.from("x") }), /PDF or a photo/);
+  assert.equal((await c.rows(db, "SELECT * FROM expenses")).length, 0);
+
+  const id = await f.addExpense(db, user, base, { name: "r.pdf", data: Buffer.from("receipt") });
+  let all = await f.load(db);
+  assert.equal(all.expenses[0].receipts.length, 1);
+  const net = f.balances(all.expenses, all.settlements, now);
+  assert.deepEqual([net.get(user), net.get(bo), net.get(cy)], [1200, -600, -600]); // three charges of $6, split three ways
+  assert.deepEqual(f.payments(net).map((p) => [p.to, p.amount]), [[user, 600], [user, 600]]);
+  await f.settle(db, { from: bo, to: user, amount: "6" });
+  all = await f.load(db);
+  assert.equal(f.balances(all.expenses, all.settlements, now).get(bo), 0);
+  assert.equal(f.spending(all.expenses, 3, now).months.at(-1).total, 600);
+
+  await f.addExpense(db, user, { ...base, title: "Netlify", date: "2026-03-01" });
+  const titles = f.tips((await f.load(db)).expenses, now).map((t) => t.title);
+  assert.ok(titles.includes("2 hosting subscriptions"), titles.join());
+  await f.stopExpense(db, id, now);
+  assert.equal((await f.load(db)).expenses.filter((e) => f.isRunning(e, now)).length, 1);
+  await f.removeExpense(db, id);
+  assert.equal((await c.rows(db, "SELECT * FROM shares WHERE expense_id = ?", id)).length, 0);
+  assert.equal((await c.rows(db, "SELECT * FROM receipts")).length, 0);
+});
+
+test("other currencies are converted to SGD and the shares still add up", async () => {
+  const f = await import("../lib/finance.js");
+  const { db, user } = await fresh();
+  const bo = await c.register(db, { username: "bo", password: "password1" }, {});
+  const base = { title: "Vercel", amount: "6", currency: "USD", cycle: "once", date: "2026-01-05", paid_by: String(user), who: [String(user), String(bo)] };
+  const asked = [];
+  const getRate = async (currency, day) => (asked.push(`${currency} ${day}`), 1.3027);
+  await f.addExpense(db, user, base, null, { getRate });
+  await f.addExpense(db, user, { ...base, shares: { [user]: "6", [bo]: "0" } }, null, { getRate });
+  await assert.rejects(f.addExpense(db, user, base, null, { getRate: async () => { throw new Error("offline"); } }), /exchange rate/);
+  await f.addExpense(db, user, { ...base, currency: "SGD" }, null, { getRate: async () => assert.fail("SGD needs no rate") });
+  const { expenses } = await f.load(db);
+  const [sgd, custom, equal] = expenses;
+  assert.deepEqual([equal.amount, equal.original, equal.currency], [782, 600, "USD"]);
+  assert.deepEqual(equal.shares.map((s) => s.amount), [391, 391]);
+  assert.deepEqual(custom.shares.map((s) => s.amount), [782, 0]);
+  assert.equal(sgd.amount, 600);
+  assert.equal(asked[0], "USD 2026-01-05");
+});

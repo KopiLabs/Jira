@@ -1,6 +1,6 @@
 # Corkboard
 
-A small issue tracker for you and your friends: projects, custom board columns, backlog, sprints, roadmap, epics and subtasks, issue links, attachments, comments, @mentions, search, burndown and velocity.
+A small issue tracker for you and your friends: projects, custom board columns, backlog, sprints, roadmap, epics and subtasks, issue links, attachments, comments, @mentions, search, burndown and velocity. A Finance page tracks team expenses: receipts, splitting, subscriptions, SGD conversion and saving tips.
 
 ## Run it on your computer
 
